@@ -14,6 +14,7 @@ public/fish/play/           Fish Online Unity WebGL build (Fish Online project: 
 supabase/schema.sql         tables, locked down, plus the RPC functions the game and site call (safe to re-run)
 supabase/fish_schema.sql    Fish Online tables + RPCs (submit_fish_stats, get_fish_leaderboard); run after schema.sql
 supabase/migration_accounts.sql  ONE-TIME wipe + switch from recovery codes to accounts (deletes all data)
+supabase/social_schema.sql  friends, presence and join proofs shared by the site and the games; run after schema.sql
 ```
 
 ## How accounts work
@@ -82,6 +83,20 @@ or write those tables directly; only the functions in `schema.sql` are callable.
 
 `runs.mode` supports `normal` and `roguelike`; the leaderboard function takes a mode, and the site has a mode
 selector. The game sends the mode of each run (`GameModeNames`).
+
+## Friends (site + games)
+
+Friends live on the account, so they are the same on the site and in every game that uses them (Slab first; the
+desktop game logs in with the same name + password and keeps its own token).
+
+1. Supabase -> SQL Editor: run `supabase/social_schema.sql` (safe to re-run), then `notify pgrst, 'reload schema';`.
+   Run it **before** pushing the site, or the Friends panel shows an error.
+2. RPCs: `get_friends`, `send_friend_request` (by account name; asking someone who already asked you accepts),
+   `respond_friend_request`, `remove_friend` (also cancels), `set_presence` / `clear_presence` (games send what the
+   player is doing every ~15 s; online = under 45 s old), `issue_join_proof` / `redeem_join_proof` (a game host checks
+   that a joining player really owns the account they claim; one-time, 2 minutes).
+3. Join codes in presence are only ever returned to accepted friends. The site never shows them.
+4. Moderation: rows are in `friendships` and `presence`; deleting a player cascades.
 
 ## Fish Online
 

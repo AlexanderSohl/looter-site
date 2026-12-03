@@ -263,6 +263,20 @@ ol.mini .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space:
 ol.mini .value { font-variant-numeric: tabular-nums; color: var(--color-muted); }
 ol.mini li.me, ol.mini li.me .value { color: var(--color-accent); }
 
+/* Friends list (home page) */
+ul.friend-list { list-style: none; margin: 1rem 0 0; padding: 0; }
+ul.friend-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.6rem; padding: 0.6rem 0.25rem; border-bottom: 1px solid var(--color-border); }
+ul.friend-list li:last-child { border-bottom: 0; }
+ul.friend-list li.friend-empty { color: var(--color-muted); }
+.friend-who { display: flex; flex-direction: column; gap: 0.15rem; min-width: 0; }
+.friend-who strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.friend-detail { color: var(--color-muted); font-size: 0.9rem; }
+.friend-detail::before { content: ""; display: inline-block; width: 0.55em; height: 0.55em; margin-right: 0.45em; border-radius: 50%; background: var(--color-border); vertical-align: 0.05em; }
+li.online .friend-detail { color: var(--color-good); }
+li.online .friend-detail::before { background: var(--color-good); box-shadow: 0 0 0.4rem rgb(111 208 140 / 55%); }
+li.incoming .friend-detail { color: var(--color-accent); }
+li.incoming .friend-detail::before { background: var(--color-accent); }
+
 /* ---------- Buttons and fields ---------- */
 .btn, button, select, input {
   font: inherit;

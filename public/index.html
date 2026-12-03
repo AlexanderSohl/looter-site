@@ -118,6 +118,20 @@
       </div>
       <p id="account-status" class="status" role="status"></p>
     </section>
+
+    <section class="panel" id="friends-panel" aria-labelledby="friends-title" hidden>
+      <div class="panel-head">
+        <h2 id="friends-title">Friends</h2>
+        <span class="note flush" id="friends-online"></span>
+      </div>
+      <form id="friend-form" class="row">
+        <input id="friend-name" type="text" maxlength="16" placeholder="Their account name" aria-label="Friend's account name" autocomplete="off" autocapitalize="off" spellcheck="false">
+        <button class="btn-primary" type="submit">Add friend</button>
+      </form>
+      <p class="note">Friends are shared with the games: add someone here or from a game's friends menu, and they show up in both.</p>
+      <ul class="friend-list" id="friend-list"></ul>
+      <p id="friends-status" class="status" role="status"></p>
+    </section>
   </main>
 
   <footer class="site-footer">
@@ -222,13 +236,143 @@
       myPlayerId = null;
       byId('account-out').hidden = false;
       byId('account-in').hidden = true;
+      stopFriends();
     }
     function showLoggedIn(account) {
       myPlayerId = account.playerId;
       byId('account-display-name').textContent = account.displayName;
       byId('account-out').hidden = true;
       byId('account-in').hidden = false;
+      startFriends();
     }
+
+    // ---------- Friends (social_schema.sql) ----------
+    // TUNING: how often the list is read while the page is visible. Games count a player online for 45 s after their last update.
+    var FRIENDS_REFRESH_MS = 20000;
+    var friendsTimer = null;
+    var FRIEND_ERROR_TEXT = {
+      no_such_player: 'No account has that name.',
+      cannot_add_self: 'That is you.',
+      already_friends: 'You are already friends.',
+      already_requested: 'You already asked them.',
+      too_many_requests: 'Too many requests waiting. Cancel some first.',
+      too_many_friends: 'The friends list is full.',
+      no_such_request: 'That request is gone.'
+    };
+    function setFriendsStatus(text, kind) {
+      var status = byId('friends-status');
+      status.className = 'status' + (kind ? ' ' + kind : '');
+      status.textContent = text || '';
+    }
+    function describeFriendError(error) {
+      var message = error && error.message;
+      return FRIEND_ERROR_TEXT[message] || describeError(error);
+    }
+    function startFriends() {
+      byId('friends-panel').hidden = false;
+      loadFriends();
+      if (friendsTimer === null) {
+        friendsTimer = window.setInterval(function () { if (!document.hidden) { loadFriends(); } }, FRIENDS_REFRESH_MS);
+      }
+    }
+    function stopFriends() {
+      byId('friends-panel').hidden = true;
+      byId('friend-list').textContent = '';
+      if (friendsTimer !== null) { window.clearInterval(friendsTimer); friendsTimer = null; }
+    }
+    function describePresence(friend) {
+      if (friend.standing === 'incoming') { return 'Wants to be friends'; }
+      if (friend.standing === 'outgoing') { return 'Request sent'; }
+      if (!friend.online) { return 'Offline'; }
+      var status = friend.status ? friend.status.charAt(0) + friend.status.slice(1).toLowerCase() : '';
+      return 'Playing ' + (friend.game || 'a game') + (status ? ' · ' + status : '');
+    }
+    function friendButton(label, isPrimary, onClick) {
+      var button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      if (isPrimary) { button.className = 'btn-primary'; }
+      button.addEventListener('click', onClick);
+      return button;
+    }
+    function friendAction(functionName, body, doneMessage) {
+      body.p_player_key = readStorage();
+      setFriendsStatus('Working...', '');
+      callRpc(functionName, body).then(function (result) {
+        setFriendsStatus(typeof doneMessage === 'function' ? doneMessage(result) : doneMessage, 'good');
+        loadFriends();
+      }).catch(function (error) { setFriendsStatus(describeFriendError(error), 'bad'); });
+    }
+    function renderFriends(friends) {
+      var list = byId('friend-list');
+      list.textContent = '';
+      var onlineCount = 0;
+      if (!friends.length) {
+        var empty = document.createElement('li');
+        empty.className = 'friend-empty';
+        empty.textContent = 'No friends yet. Add someone by their account name.';
+        list.appendChild(empty);
+      }
+      friends.forEach(function (friend) {
+        if (friend.online) { onlineCount++; }
+        var item = document.createElement('li');
+        item.className = 'friend' + (friend.online ? ' online' : '') + (friend.standing === 'incoming' ? ' incoming' : '');
+        var who = document.createElement('div');
+        who.className = 'friend-who';
+        var name = document.createElement('strong');
+        name.textContent = friend.displayName;   // textContent: names are never HTML
+        var detail = document.createElement('span');
+        detail.className = 'friend-detail';
+        detail.textContent = describePresence(friend);
+        who.appendChild(name);
+        who.appendChild(detail);
+        item.appendChild(who);
+        var actions = document.createElement('div');
+        actions.className = 'row';
+        var otherId = friend.playerId;
+        if (friend.standing === 'incoming') {
+          actions.appendChild(friendButton('Accept', true, function () {
+            friendAction('respond_friend_request', { p_other_id: otherId, p_accept: true }, 'You and ' + friend.displayName + ' are now friends.');
+          }));
+          actions.appendChild(friendButton('Decline', false, function () {
+            friendAction('respond_friend_request', { p_other_id: otherId, p_accept: false }, 'Request declined.');
+          }));
+        } else if (friend.standing === 'outgoing') {
+          actions.appendChild(friendButton('Cancel', false, function () {
+            friendAction('remove_friend', { p_other_id: otherId }, 'Request cancelled.');
+          }));
+        } else {
+          actions.appendChild(friendButton('Remove', false, function () {
+            if (window.confirm('Remove ' + friend.displayName + ' from your friends?')) {
+              friendAction('remove_friend', { p_other_id: otherId }, 'Friend removed.');
+            }
+          }));
+        }
+        item.appendChild(actions);
+        list.appendChild(item);
+      });
+      byId('friends-online').textContent = onlineCount > 0 ? onlineCount + ' online' : '';
+    }
+    function loadFriends() {
+      var token = readStorage();
+      if (!token) { return; }
+      callRpc('get_friends', { p_player_key: token }).then(function (reply) {
+        renderFriends((reply && reply.friends) || []);
+      }).catch(function (error) {
+        if (error && error.message === 'invalid_key') { clearStorage(); showLoggedOut(); setAccountStatus(describeError(error), 'bad'); return; }
+        setFriendsStatus(describeFriendError(error), 'bad');
+      });
+    }
+    byId('friend-form').addEventListener('submit', function (event) {
+      event.preventDefault();
+      var input = byId('friend-name');
+      var friendName = input.value.trim();
+      if (!friendName) { setFriendsStatus('Type their account name first.', 'bad'); return; }
+      input.value = '';
+      friendAction('send_friend_request', { p_friend_name: friendName }, function (result) {
+        return result && result.accepted ? 'They had already asked you, so you are now friends.' : 'Friend request sent to ' + friendName + '.';
+      });
+    });
     function refreshAccount() {
       var token = readStorage();
       if (!token) { showLoggedOut(); loadBoards(); return; }
