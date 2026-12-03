@@ -86,7 +86,32 @@
           <ol class="mini" id="fish-board"><li><span class="name">Loading...</span></li></ol>
         </div>
       </article>
+
+      <article class="game-card">
+        <div class="game-art slab-art" id="slab-art">
+          <svg viewBox="0 0 320 140" role="img" aria-hidden="true">
+            <rect width="320" height="140" fill="#1a1918"/>
+            <rect x="0" y="104" width="320" height="36" fill="#26241f"/>
+            <rect x="18" y="22" width="56" height="82" fill="#3a3733"/><rect x="246" y="10" width="62" height="94" fill="#3a3733"/>
+            <rect x="110" y="50" width="100" height="54" fill="#55504a"/><rect x="104" y="42" width="112" height="10" fill="#6b655d"/>
+            <rect x="148" y="70" width="24" height="34" fill="#1a1918"/><rect x="122" y="62" width="16" height="12" fill="#e8a33d" opacity=".8"/>
+            <rect x="182" y="62" width="16" height="12" fill="#e8a33d" opacity=".8"/>
+          </svg>
+        </div>
+        <div class="game-body">
+          <h3>Slab</h3>
+          <p>Brutalist extraction survival. Build a base, raid the layers below, and raid other players' bases.</p>
+          <span class="btn btn-play" aria-disabled="true">Desktop game · coming soon</span>
+          <div class="mini-title">Richest base</div>
+          <ol class="mini bases" id="slab-board"><li><span class="name">Loading...</span></li></ol>
+        </div>
+      </article>
     </section>
+
+    <dialog class="photo-dialog" id="photo-dialog">
+      <img id="photo-dialog-image" alt="">
+      <form method="dialog" class="row spread stack-sm"><span id="photo-dialog-caption"></span><button type="submit">Close</button></form>
+    </dialog>
 
     <section class="panel" aria-labelledby="account-title">
       <h2 id="account-title">Your account</h2>
@@ -209,6 +234,47 @@
           return (entry.detail ? entry.detail + ' ' : '') + formatKg(entry.value);
         });
       }).catch(function () { showBoardError('fish-board'); });
+      loadSlabBoard();
+    }
+
+    // ---------- Slab: Richest base (slab_schema.sql) ----------
+    // Photos come back as base64 JPEG, which the server only accepts when it is nothing but base64 characters.
+    function photoUrl(image) { return 'data:image/jpeg;base64,' + image; }
+    function showPhoto(entry) {
+      var dialog = byId('photo-dialog');
+      byId('photo-dialog-image').src = photoUrl(entry.image);
+      byId('photo-dialog-image').alt = entry.displayName + "'s base";
+      byId('photo-dialog-caption').textContent = '#' + entry.rank + ' ' + entry.displayName + ' · ' + Number(entry.value).toLocaleString() + ' Chits (built ' +
+        Number(entry.builtValue).toLocaleString() + ', stored ' + Number(entry.storedValue).toLocaleString() + ')';
+      if (dialog.showModal) { dialog.showModal(); }
+    }
+    function loadSlabBoard() {
+      callRpc('get_slab_bases', { p_limit: MINI_BOARD_ROWS }).then(function (reply) {
+        var entries = (reply && reply.entries) || [];
+        var list = byId('slab-board');
+        list.textContent = '';
+        if (!entries.length) { list.innerHTML = '<li><span class="name">No bases posted yet.</span></li>'; return; }
+        // The richest base is the card's picture.
+        var art = byId('slab-art');
+        var top = document.createElement('img');
+        top.src = photoUrl(entries[0].image);
+        top.alt = entries[0].displayName + "'s base, the richest in Slab";
+        top.addEventListener('click', function () { showPhoto(entries[0]); });
+        art.textContent = '';
+        art.appendChild(top);
+        entries.forEach(function (entry) {
+          var item = document.createElement('li');
+          if (myPlayerId && entry.playerId === myPlayerId) { item.className = 'me'; }
+          var rank = document.createElement('span'); rank.className = 'rank'; rank.textContent = entry.rank;
+          var thumb = document.createElement('img'); thumb.className = 'thumb'; thumb.src = photoUrl(entry.image); thumb.alt = '';
+          var name = document.createElement('span'); name.className = 'name'; name.textContent = entry.displayName;
+          var value = document.createElement('span'); value.className = 'value'; value.textContent = Number(entry.value).toLocaleString() + ' Chits';
+          [rank, thumb, name, value].forEach(function (part) { item.appendChild(part); });
+          item.title = 'View ' + entry.displayName + "'s base";
+          item.addEventListener('click', function () { showPhoto(entry); });
+          list.appendChild(item);
+        });
+      }).catch(function () { showBoardError('slab-board'); });
     }
 
     // ---------- Account panel ----------

@@ -263,6 +263,15 @@ ol.mini .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space:
 ol.mini .value { font-variant-numeric: tabular-nums; color: var(--color-muted); }
 ol.mini li.me, ol.mini li.me .value { color: var(--color-accent); }
 
+/* Slab card: richest base photo + board */
+.slab-art img { width: 100%; height: 100%; object-fit: cover; display: block; cursor: zoom-in; }
+ol.mini.bases li { align-items: center; cursor: pointer; }
+ol.mini.bases li:hover .name { color: var(--color-accent); }
+ol.mini .thumb { width: 3rem; height: 1.7rem; object-fit: cover; border: 1px solid var(--color-border); border-radius: 2px; }
+dialog.photo-dialog { max-width: min(96vw, 60rem); padding: 0.75rem; background: var(--color-surface); color: var(--color-text); border: 1px solid var(--color-border); }
+dialog.photo-dialog::backdrop { background: rgb(0 0 0 / 75%); }
+dialog.photo-dialog img { display: block; width: 100%; height: auto; }
+
 /* Friends list (home page) */
 ul.friend-list { list-style: none; margin: 1rem 0 0; padding: 0; }
 ul.friend-list li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.6rem; padding: 0.6rem 0.25rem; border-bottom: 1px solid var(--color-border); }
