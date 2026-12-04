@@ -74,6 +74,25 @@
       </section>
 
       <section class="panel">
+        <div class="panel-head">
+          <h2>Server update</h2>
+          <button type="button" data-command="update cancel">Cancel waiting update</button>
+        </div>
+        <p class="note flush">Upload <strong>slab-server-update.tar</strong> from <strong>Builds/SlabServerUpdate</strong> after building the server. The server only installs files signed by that PC.</p>
+        <form id="upload-form" class="row stack-sm">
+          <input id="package-file" type="file" accept=".tar" aria-label="Update package">
+          <button class="btn-primary" id="upload-button" type="submit">Upload</button>
+        </form>
+        <p id="upload-status" class="status" role="status"></p>
+        <div class="scroll-x">
+          <table>
+            <thead><tr><th>Built</th><th class="num">Game version</th><th class="num">Size</th><th>Actions</th></tr></thead>
+            <tbody id="packages"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel">
         <h2>Console</h2>
         <pre class="console" id="console" aria-live="polite"></pre>
         <form id="command-form" class="row stack-sm">
@@ -105,6 +124,8 @@
     var logLines = [];
     var pollTimer = null;
     var generation = 0;
+    var serverProtocol = 0;
+    var isUploading = false;
 
     var ERROR_TEXT = {
       invalid_login: 'Wrong name or password.',
@@ -116,7 +137,11 @@
       too_many_commands: 'Too many commands in a minute. Wait a moment.',
       network: 'Could not reach the website database. Trying again.',
       not_configured: 'Accounts are not connected yet.',
-      http_404: 'The admin functions are not set up yet: run official_servers.sql in Supabase.'
+      http_404: 'The admin functions are not set up yet: run official_servers.sql in Supabase.',
+      storage_not_set_up: 'Uploads are not set up yet: add the R2 bucket binding SERVER_UPDATES in Cloudflare, then redeploy.',
+      storage_error: 'The file storage reported an error. Try again.',
+      bad_package: 'That is not a server update package.',
+      too_large: 'That file is too large.'
     };
 
     function byId(id) { return document.getElementById(id); }
@@ -195,6 +220,7 @@
         byId('admin').hidden = false;
         setStatus('');
         choose(servers[0].id);
+        loadPackages();
       }).catch(fail);
     }
 
@@ -229,6 +255,7 @@
 
     function showServer(reply) {
       var status = reply.status || {};
+      serverProtocol = Number(status.protocol) || 0;
       var isHeard = reply.secondsAgo !== null && reply.secondsAgo !== undefined;
       var isUp = isHeard && reply.secondsAgo <= STALE_AFTER_SECONDS;
       byId('server-name').textContent = status.name || serverId;
@@ -338,6 +365,140 @@
         poll();
       }).catch(fail);
     }
+
+    // The upload functions on this site (functions/api/updates).
+    function callUpdates(method, path, body) {
+      var headers = { 'X-Player-Key': readToken() };
+      if (typeof body === 'string') { headers['Content-Type'] = 'application/json'; }
+      return fetch('api/updates' + path, { method: method, headers: headers, body: body }).then(function (response) {
+        return response.json().then(function (data) {
+          if (!response.ok) { throw new Error((data && data.error) || 'http_' + response.status); }
+          return data;
+        }, function () { throw new Error('storage_not_set_up'); });
+      }, function () { throw new Error('network'); });
+    }
+
+    function setUploadStatus(text, kind) {
+      var status = byId('upload-status');
+      status.className = 'status' + (kind ? ' ' + kind : '');
+      status.textContent = text || '';
+    }
+
+    function uploadFailed(error) {
+      var code = error && error.message;
+      if (code === 'invalid_key' || code === 'not_admin') { fail(error); return; }
+      setUploadStatus(ERROR_TEXT[code] || 'Something went wrong (' + code + ').', 'bad');
+    }
+
+    function describeBuild(built) { return new Date(built * 1000).toLocaleString(); }
+
+    function loadPackages() {
+      callUpdates('GET', '').then(function (reply) { showPackages(reply.packages || []); }).catch(uploadFailed);
+    }
+
+    function showPackages(packages) {
+      var body = byId('packages');
+      body.textContent = '';
+      if (!packages.length) {
+        var empty = element('tr');
+        var cell = element('td', 'Nothing uploaded yet.');
+        cell.colSpan = 4;
+        empty.appendChild(cell);
+        body.appendChild(empty);
+        return;
+      }
+      packages.forEach(function (item) {
+        var row = element('tr');
+        row.appendChild(element('td', describeBuild(item.built)));
+        row.appendChild(element('td', String(item.protocol), 'num'));
+        row.appendChild(element('td', Math.round(item.size / 1048576) + ' MB', 'num'));
+        var actions = element('td', undefined, 'actions');
+        [['Update when empty', ''], ['Update now', ' now']].forEach(function (choice) {
+          var button = element('button', choice[0]);
+          button.type = 'button';
+          button.addEventListener('click', function () {
+            var question = 'Install the build of ' + describeBuild(item.built) + '?' +
+              (choice[1] ? ' Everyone is disconnected now.' : ' It starts as soon as nobody is on.') +
+              (serverProtocol && item.protocol !== serverProtocol
+                ? '\n\nIt changes the game version from ' + serverProtocol + ' to ' + item.protocol + ': players cannot join until they have the matching game.' : '');
+            if (window.confirm(question)) { send('update ' + item.id + choice[1]); }
+          });
+          actions.appendChild(button);
+        });
+        var remove = element('button', 'Delete');
+        remove.type = 'button';
+        remove.addEventListener('click', function () {
+          if (window.confirm('Delete this upload?')) { callUpdates('DELETE', '?id=' + item.id).then(loadPackages).catch(uploadFailed); }
+        });
+        actions.appendChild(remove);
+        row.appendChild(actions);
+        body.appendChild(row);
+      });
+    }
+
+    // The package is a tar file whose first entry is the manifest: a 512 byte header, then the text.
+    function readManifest(file) {
+      return file.slice(0, 1024).arrayBuffer().then(function (buffer) {
+        var bytes = new Uint8Array(buffer);
+        var text = function (from, length) { return String.fromCharCode.apply(null, bytes.subarray(from, from + length)).replace(/\0[\s\S]*$/, ''); };
+        var size = parseInt(text(124, 12), 8);
+        if (text(0, 100) !== 'manifest.txt' || !(size > 0 && size <= 512)) { throw new Error('bad_package'); }
+        var manifest = {};
+        text(512, size).split('\n').forEach(function (line) {
+          var at = line.indexOf('=');
+          if (at > 0) { manifest[line.slice(0, at)] = line.slice(at + 1); }
+        });
+        if (!(Number(manifest.protocol) > 0 && Number(manifest.built) > 0)) { throw new Error('bad_package'); }
+        return manifest;
+      });
+    }
+
+    // In pieces: one request may not carry a whole build.
+    function upload(file) {
+      return readManifest(file).then(function (manifest) {
+        return callUpdates('POST', '/start', JSON.stringify({ protocol: Number(manifest.protocol), built: Number(manifest.built), size: file.size }));
+      }).then(function (begun) {
+        var parts = [];
+        var count = Math.ceil(file.size / begun.partSize);
+        function next(index) {
+          if (index >= count) { return callUpdates('POST', '/finish', JSON.stringify({ id: begun.id, uploadId: begun.uploadId, parts: parts })); }
+          setUploadStatus('Uploading... ' + Math.floor(index * 100 / count) + '%  (keep this page open)');
+          var path = '/part?id=' + begun.id + '&uploadId=' + encodeURIComponent(begun.uploadId) + '&n=' + (index + 1);
+          var piece = file.slice(index * begun.partSize, (index + 1) * begun.partSize);
+          var attempt = function (left) {
+            return callUpdates('PUT', path, piece).catch(function (error) {
+              if (left <= 0 || error.message === 'invalid_key' || error.message === 'not_admin') { throw error; }
+              return attempt(left - 1);
+            });
+          };
+          return attempt(2).then(function (part) {
+            parts.push(part);
+            return next(index + 1);
+          });
+        }
+        return next(0);
+      });
+    }
+
+    byId('upload-form').addEventListener('submit', function (event) {
+      event.preventDefault();
+      var file = byId('package-file').files[0];
+      if (!file || isUploading) { return; }
+      isUploading = true;
+      byId('upload-button').disabled = true;
+      setUploadStatus('Reading the file...');
+      upload(file).then(function () {
+        setUploadStatus('Uploaded. Press an Update button below to install it.', 'good');
+        byId('package-file').value = '';
+        loadPackages();
+      }).catch(uploadFailed).then(function () {
+        isUploading = false;
+        byId('upload-button').disabled = false;
+      });
+    });
+    window.addEventListener('beforeunload', function (event) {
+      if (isUploading) { event.preventDefault(); event.returnValue = ''; }
+    });
 
     byId('login-form').addEventListener('submit', function (event) {
       event.preventDefault();

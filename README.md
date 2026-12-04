@@ -98,6 +98,18 @@ desktop game logs in with the same name + password and keeps its own token).
 3. Join codes in presence are only ever returned to accepted friends. The site never shows them.
 4. Moderation: rows are in `friendships` and `presence`; deleting a player cascades.
 
+## Slab server updates
+
+`public/admin.html` can upload a new Slab server build, and the server installs it. The files are kept in a Cloudflare R2 bucket
+through the Pages Function in `functions/api/updates/`.
+
+1. Cloudflare dashboard -> R2 Object Storage -> enable it, then Create bucket (for example `slab-server-updates`). Leave it private.
+2. Workers & Pages -> this project -> Settings -> Bindings -> Add -> R2 bucket. Variable name **SERVER_UPDATES**, that bucket.
+3. Redeploy (Deployments -> the latest one -> Retry deployment), or push any commit.
+
+Only website admin accounts can upload, list or delete. A download needs the package's random id, which only admins see. The
+game server installs nothing that was not signed on the owner's PC, so this site never holds a key that could change that.
+
 ## Fish Online
 
 Second game on the same site and Supabase project, sharing the same accounts (`looter_session` token).
