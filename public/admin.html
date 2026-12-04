@@ -1,0 +1,375 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Server admin - GupStudios Games</title>
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="site.css">
+  <style>
+    .console { height: 22rem; overflow: auto; margin: 0; padding: 0.75rem; border: 1px solid var(--color-border); border-radius: 0.45rem;
+      background: var(--color-surface-2); font: 0.85rem/1.5 Consolas, "Courier New", monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.6rem; margin: 0.75rem 0 0; }
+    .facts div { padding: 0.55rem 0.75rem; border: 1px solid var(--color-border); border-radius: 0.45rem; background: var(--color-surface-2); }
+    .facts dt { color: var(--color-muted); font-size: 0.74rem; letter-spacing: 0.1em; text-transform: uppercase; }
+    .facts dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; }
+    td.actions button { min-height: 2rem; padding: 0.2rem 0.6rem; margin: 0.1rem; font-size: 0.82rem; }
+    .scroll-x { overflow-x: auto; }
+    @media (max-width: 600px) { th:nth-child(4), td:nth-child(4) { display: table-cell; } }
+  </style>
+</head>
+<body>
+  <header class="site-header">
+    <a class="site-name" href="./">GupStudios Games</a>
+    <nav class="site-nav" aria-label="Main navigation"><ul><li><a href="./">Games</a></li></ul></nav>
+  </header>
+
+  <main class="page">
+    <div class="page-head">
+      <h1>Server admin</h1>
+      <p>The SLAB official servers. Only admin accounts can see or do anything here.</p>
+    </div>
+
+    <section class="panel" id="login-panel" hidden>
+      <h2>Log in</h2>
+      <form id="login-form" class="row">
+        <input id="login-name" type="text" maxlength="16" placeholder="Name" aria-label="Account name" autocomplete="username" autocapitalize="off" spellcheck="false">
+        <input id="login-password" type="password" maxlength="72" placeholder="Password" aria-label="Password" autocomplete="current-password">
+        <button class="btn-primary" type="submit">Log in</button>
+      </form>
+    </section>
+
+    <p id="page-status" class="status" role="status"></p>
+
+    <div id="admin" hidden>
+      <section class="panel">
+        <div class="panel-head">
+          <h2 id="server-name">Server</h2>
+          <div class="row">
+            <select id="server-select" aria-label="Server"></select>
+            <button type="button" data-command="start">Start</button>
+            <button type="button" data-command="restart" data-confirm="Restart hosting? Everyone is disconnected.">Restart</button>
+            <button type="button" data-command="stop" data-confirm="Stop hosting? Everyone is disconnected until someone presses Start.">Stop</button>
+            <button type="button" data-command="reboot" data-confirm="Reboot the server program? Everyone is disconnected for about a minute.">Reboot</button>
+            <button type="button" data-command="save">Save world</button>
+          </div>
+        </div>
+        <p id="server-seen" class="note flush"></p>
+        <dl class="facts" id="facts"></dl>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Players</h2>
+          <button type="button" id="say-button">Notice to everyone</button>
+        </div>
+        <div class="scroll-x">
+          <table>
+            <thead><tr><th>#</th><th>Name</th><th class="num">Ping</th><th>Where</th><th class="num">On for</th><th>Actions</th></tr></thead>
+            <tbody id="players"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="panel">
+        <h2>Console</h2>
+        <pre class="console" id="console" aria-live="polite"></pre>
+        <form id="command-form" class="row stack-sm">
+          <input id="command" type="text" maxlength="300" placeholder="help" aria-label="Command" autocomplete="off" spellcheck="false">
+          <button class="btn-primary" type="submit">Run</button>
+        </form>
+        <p class="note">The same commands as on the server computer; <strong>help</strong> lists them. Answers take a few seconds (up to 20 for the first).</p>
+      </section>
+
+      <section class="panel">
+        <h2>Joins, leaves and commands</h2>
+        <pre class="console" id="events"></pre>
+      </section>
+    </div>
+  </main>
+
+  <script src="config.js"></script>
+  <script>
+    'use strict';
+    // Same key the games and the other pages use for the login token. Change all together.
+    var SESSION_STORAGE_KEY = 'looter_session';
+    var POLL_MILLISECONDS = 3000;
+    var KEPT_LOG_LINES = 600;
+    // The server hands in at least this often while it is up.
+    var STALE_AFTER_SECONDS = 60;
+    var config = window.LOOTER_CONFIG || {};
+    var serverId = '';
+    var lastLogId = 0;
+    var logLines = [];
+    var pollTimer = null;
+    var generation = 0;
+
+    var ERROR_TEXT = {
+      invalid_login: 'Wrong name or password.',
+      too_many_attempts: 'Too many failed attempts. Wait 15 minutes and try again.',
+      invalid_key: 'Your login expired. Please log in again.',
+      not_admin: 'This account is not an admin.',
+      no_such_server: 'That server is not known.',
+      bad_command: 'That command is empty or too long.',
+      too_many_commands: 'Too many commands in a minute. Wait a moment.',
+      network: 'Could not reach the website database. Trying again.',
+      not_configured: 'Accounts are not connected yet.',
+      http_404: 'The admin functions are not set up yet: run official_servers.sql in Supabase.'
+    };
+
+    function byId(id) { return document.getElementById(id); }
+    function readToken() { try { return window.localStorage.getItem(SESSION_STORAGE_KEY) || ''; } catch (e) { return ''; } }
+    function writeToken(value) { try { window.localStorage.setItem(SESSION_STORAGE_KEY, value); return true; } catch (e) { return false; } }
+    function clearToken() { try { window.localStorage.removeItem(SESSION_STORAGE_KEY); } catch (e) { /* storage blocked */ } }
+
+    function callRpc(functionName, body) {
+      if (!config.supabaseUrl || !config.supabaseKey) { return Promise.reject(new Error('not_configured')); }
+      var headers = { 'Content-Type': 'application/json', 'apikey': config.supabaseKey };
+      if (config.supabaseKey.indexOf('eyJ') === 0) { headers['Authorization'] = 'Bearer ' + config.supabaseKey; }
+      return fetch(config.supabaseUrl.replace(/\/+$/, '') + '/rest/v1/rpc/' + functionName, {
+        method: 'POST', headers: headers, body: JSON.stringify(body)
+      }).then(function (response) {
+        return response.json().then(function (data) {
+          if (!response.ok) { throw new Error(response.status === 404 ? 'http_404' : (data && data.message) || 'http_' + response.status); }
+          return data;
+        });
+      }, function () { throw new Error('network'); });
+    }
+
+    function setStatus(text, kind) {
+      var status = byId('page-status');
+      status.className = 'status' + (kind ? ' ' + kind : '');
+      status.textContent = text || '';
+    }
+
+    // Every name and line from a server goes in as text, never as HTML.
+    function element(tag, text, className) {
+      var made = document.createElement(tag);
+      if (text !== undefined) { made.textContent = text; }
+      if (className) { made.className = className; }
+      return made;
+    }
+
+    function span(seconds) {
+      var minutes = Math.floor(Math.max(0, seconds) / 60);
+      if (minutes >= 1440) { return Math.floor(minutes / 1440) + 'd ' + Math.floor(minutes % 1440 / 60) + 'h'; }
+      return minutes >= 60 ? Math.floor(minutes / 60) + 'h ' + (minutes % 60) + 'm' : minutes + 'm';
+    }
+
+    function showLogin(message) {
+      stopPolling();
+      byId('admin').hidden = true;
+      byId('login-panel').hidden = false;
+      setStatus(message || '', message ? 'bad' : '');
+    }
+
+    function fail(error) {
+      var code = error && error.message;
+      if (code === 'invalid_key') { clearToken(); showLogin(ERROR_TEXT[code]); return; }
+      if (code === 'not_admin') { showLogin(ERROR_TEXT[code]); return; }
+      setStatus(ERROR_TEXT[code] || 'Something went wrong (' + code + ').', 'bad');
+    }
+
+    function stopPolling() {
+      generation++;
+      window.clearTimeout(pollTimer);
+    }
+
+    function start() {
+      stopPolling();
+      if (!readToken()) { showLogin(); return; }
+      setStatus('Loading...');
+      callRpc('admin_overview', { p_player_key: readToken() }).then(function (reply) {
+        var servers = (reply && reply.servers) || [];
+        var select = byId('server-select');
+        select.textContent = '';
+        servers.forEach(function (server) {
+          var option = element('option', server.name);
+          option.value = server.id;
+          select.appendChild(option);
+        });
+        byId('login-panel').hidden = true;
+        if (!servers.length) { setStatus('No server is registered yet.'); return; }
+        byId('admin').hidden = false;
+        setStatus('');
+        choose(servers[0].id);
+      }).catch(fail);
+    }
+
+    function choose(id) {
+      stopPolling();
+      serverId = id;
+      lastLogId = 0;
+      logLines = [];
+      byId('events').textContent = '';
+      byId('console').textContent = '';
+      byId('players').textContent = '';
+      byId('facts').textContent = '';
+      poll();
+    }
+
+    function poll() {
+      var mine = generation;
+      window.clearTimeout(pollTimer);
+      // A page nobody is looking at asks nothing, so the server goes back to checking in rarely.
+      if (document.hidden) { return; }
+      callRpc('admin_server', { p_player_key: readToken(), p_server_id: serverId, p_after_log: lastLogId }).then(function (reply) {
+        if (mine !== generation) { return; }
+        setStatus('');
+        showServer(reply || {});
+        pollTimer = window.setTimeout(poll, POLL_MILLISECONDS);
+      }).catch(function (error) {
+        if (mine !== generation) { return; }
+        fail(error);
+        if (!byId('admin').hidden) { pollTimer = window.setTimeout(poll, POLL_MILLISECONDS * 3); }
+      });
+    }
+
+    function showServer(reply) {
+      var status = reply.status || {};
+      var isHeard = reply.secondsAgo !== null && reply.secondsAgo !== undefined;
+      var isUp = isHeard && reply.secondsAgo <= STALE_AFTER_SECONDS;
+      byId('server-name').textContent = status.name || serverId;
+      var seen = byId('server-seen');
+      seen.textContent = !isHeard ? 'This server has not checked in yet.'
+        : isUp ? 'Last heard from ' + reply.secondsAgo + ' s ago.'
+        : 'NOT ANSWERING: last heard from ' + span(reply.secondsAgo) + ' ago. Is the computer on and the program running?';
+      seen.className = 'note flush' + (isUp ? '' : ' status bad');
+
+      var facts = byId('facts');
+      facts.textContent = '';
+      if (isHeard) {
+        var players = status.players || [];
+        [['State', isUp ? status.state : 'offline'], ['Players', players.length + ' / ' + status.maximumPlayers], ['Peak / joins', status.peakPlayers + ' / ' + status.joins],
+          ['Up', span(status.uptimeSeconds)], ['Memory', status.memoryMb + ' MB'], ['Script memory', status.scriptMemoryMb + ' MB'],
+          ['Frame', Number(status.frameMs || 0).toFixed(1) + ' ms (max ' + Math.round(status.longestFrameMs || 0) + ')'],
+          ['Traffic', Math.round(status.messagesPerSecond || 0) + ' msg/s, ' + Number(status.kilobytesPerSecond || 0).toFixed(1) + ' KB/s'],
+          ['Relinks', status.relinks], ['Game version', status.protocol]].forEach(function (fact) {
+          var box = element('div');
+          box.appendChild(element('dt', fact[0]));
+          box.appendChild(element('dd', String(fact[1])));
+          facts.appendChild(box);
+        });
+      }
+      showPlayers(isUp ? status.players || [] : []);
+      showCommands(reply.commands || []);
+      showLog(reply.log || []);
+    }
+
+    function showPlayers(players) {
+      var body = byId('players');
+      body.textContent = '';
+      if (!players.length) {
+        var empty = element('tr');
+        var cell = element('td', 'Nobody is on.');
+        cell.colSpan = 6;
+        empty.appendChild(cell);
+        body.appendChild(empty);
+        return;
+      }
+      players.forEach(function (player) {
+        var row = element('tr');
+        var tags = (player.isAccount ? '' : ' (guest)') + (player.isAdmin ? ' [admin]' : '') + (player.isMuted ? ' [muted]' : '');
+        row.appendChild(element('td', String(player.id)));
+        row.appendChild(element('td', player.name + tags));
+        row.appendChild(element('td', player.pingMs < 0 ? '?' : player.pingMs + ' ms', 'num'));
+        row.appendChild(element('td', player.place || '?'));
+        row.appendChild(element('td', span(player.minutes * 60), 'num'));
+        var actions = element('td', undefined, 'actions');
+        var who = '#' + player.id;
+        [
+          ['Kick', function () { return ask('Kick ' + player.name + '. Reason (may be empty):', '', function (reason) { return 'kick ' + who + ' ' + reason; }); }],
+          ['Ban', function () { return ask('Ban ' + player.name + '. Length (30m, 12h, 7d or perm), then a reason:', '7d ', function (rest) { return 'ban ' + who + ' ' + rest; }); }],
+          [player.isMuted ? 'Unmute' : 'Mute', function () { return (player.isMuted ? 'unmute ' : 'mute ') + who; }],
+          ['Fly', function () { return 'fly ' + who; }],
+          ['Give', function () { return ask('Give ' + player.name + ' an item and amount (for example: medkit 5):', 'medkit 1', function (rest) { return 'give ' + who + ' ' + rest; }); }],
+          ['Move to', function () { return ask('Move ' + player.name + ' to which player (number such as #2):', '#', function (target) { return 'tp ' + who + ' ' + target; }); }],
+          ['Message', function () { return ask('Notice to ' + player.name + ':', '', function (text) { return text ? 'tell ' + who + ' ' + text : null; }); }]
+        ].forEach(function (action) {
+          var button = element('button', action[0]);
+          button.type = 'button';
+          button.addEventListener('click', function () {
+            var line = action[1]();
+            if (line) { send(line); }
+          });
+          actions.appendChild(button);
+        });
+        row.appendChild(actions);
+        body.appendChild(row);
+      });
+    }
+
+    function ask(question, suggestion, compose) {
+      var answer = window.prompt(question, suggestion);
+      return answer === null ? null : compose(answer.trim());
+    }
+
+    function showCommands(commands) {
+      var text = commands.map(function (command) {
+        var answer = command.done ? command.output : command.expired ? '(the server did not pick this up in time)' : '(waiting for the server...)';
+        return '> ' + command.line + '    [' + command.by + ']\n' + answer;
+      }).join('\n\n');
+      fill(byId('console'), text);
+    }
+
+    function showLog(entries) {
+      entries.forEach(function (entry) {
+        lastLogId = Math.max(lastLogId, entry.id);
+        logLines.push(entry.line);
+      });
+      if (logLines.length > KEPT_LOG_LINES) { logLines.splice(0, logLines.length - KEPT_LOG_LINES); }
+      fill(byId('events'), logLines.join('\n'));
+    }
+
+    // Stays at the bottom unless the reader has scrolled up.
+    function fill(box, text) {
+      if (box.textContent === text) { return; }
+      var wasAtBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 8;
+      box.textContent = text;
+      if (wasAtBottom) { box.scrollTop = box.scrollHeight; }
+    }
+
+    function send(line) {
+      callRpc('admin_send_command', { p_player_key: readToken(), p_server_id: serverId, p_line: line.trim() }).then(function () {
+        byId('console').scrollTop = byId('console').scrollHeight;
+        stopPolling();
+        poll();
+      }).catch(fail);
+    }
+
+    byId('login-form').addEventListener('submit', function (event) {
+      event.preventDefault();
+      setStatus('Working...');
+      callRpc('login', { p_display_name: byId('login-name').value.trim(), p_password: byId('login-password').value }).then(function (result) {
+        if (result && result.error) { throw new Error(result.error); }
+        if (!result || !result.token || !writeToken(result.token)) { throw new Error('network'); }
+        byId('login-password').value = '';
+        start();
+      }).catch(fail);
+    });
+    byId('command-form').addEventListener('submit', function (event) {
+      event.preventDefault();
+      var input = byId('command');
+      if (input.value.trim()) { send(input.value); input.value = ''; }
+    });
+    byId('server-select').addEventListener('change', function () { choose(byId('server-select').value); });
+    byId('say-button').addEventListener('click', function () {
+      var line = ask('Notice to everyone on the server:', '', function (text) { return text ? 'say ' + text : null; });
+      if (line) { send(line); }
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('button[data-command]'), function (button) {
+      button.addEventListener('click', function () {
+        var question = button.getAttribute('data-confirm');
+        if (!question || window.confirm(question)) { send(button.getAttribute('data-command')); }
+      });
+    });
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && !byId('admin').hidden) { stopPolling(); poll(); }
+    });
+
+    start();
+  </script>
+</body>
+</html>
