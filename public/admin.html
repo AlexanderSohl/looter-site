@@ -273,7 +273,7 @@
           ['Up', span(status.uptimeSeconds)], ['Memory', status.memoryMb + ' MB'], ['Script memory', status.scriptMemoryMb + ' MB'],
           ['Frame', Number(status.frameMs || 0).toFixed(1) + ' ms (max ' + Math.round(status.longestFrameMs || 0) + ')'],
           ['Traffic', Math.round(status.messagesPerSecond || 0) + ' msg/s, ' + Number(status.kilobytesPerSecond || 0).toFixed(1) + ' KB/s'],
-          ['Relinks', status.relinks], ['Game version', status.protocol]].forEach(function (fact) {
+          ['Relinks', status.relinks], ['Relay region', status.relayRegion || '?'], ['Game version', status.protocol]].forEach(function (fact) {
           var box = element('div');
           box.appendChild(element('dt', fact[0]));
           box.appendChild(element('dd', String(fact[1])));
